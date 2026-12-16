@@ -1,5 +1,6 @@
-﻿using System;
-using Parquet;
+#nullable enable
+using System;
+using ParquetFiles.BlobHelpers;
 
 namespace ParquetFiles.Models
 {

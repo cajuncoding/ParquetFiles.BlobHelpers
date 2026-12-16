@@ -1,0 +1,135 @@
+<Project>
+  <!--
+    BBernard
+    Bundles DuckDB extensions (e.g. [azure] for reading Parquet files directly from Blob Storage) with the application at build/publish time,
+    so DuckDB never has to download them at runtime (no cold start penalty and no runtime dependency on extensions.duckdb.org).
+
+    Zero maintenance: the extension version is derived from the resolved DuckDB.NET.Bindings.Full package version
+    (DuckDB.NET versions track the DuckDB release they bundle, e.g. 1.5.6.1 => DuckDB v1.5.6), so updating the NuGet package
+    automatically bundles the matching extension build. Downloads are cached (per DuckDB version & platform) so they happen only once per machine.
+
+    Output layout matches DuckDB's [extension_directory] convention:  duckdb_extensions/v1.5.6/linux_amd64/azure.duckdb_extension
+    This file ships in the ParquetFiles.BlobHelpers NuGet package (build/ and buildTransitive/) so it is imported automatically into any project that references the package, directly or transitively.
+  -->
+  <PropertyGroup>
+    <!-- Semicolon delimited list of DuckDB extensions to bundle. -->
+    <DuckDbBundledExtensions Condition="'$(DuckDbBundledExtensions)' == ''">azure</DuckDbBundledExtensions>
+    <!--
+      Platforms to bundle: when blank (default) this is resolved in the target below from the RuntimeIdentifier (e.g. publish profiles with linux-x64),
+      or when no RuntimeIdentifier is set then linux_amd64 (Azure Functions on Linux) + windows_amd64 (local development).
+    -->
+    <DuckDbBundledExtensionPlatforms Condition="'$(DuckDbBundledExtensionPlatforms)' == ''"></DuckDbBundledExtensionPlatforms>
+    <!-- Platforms copied into the PUBLISH output when no RuntimeIdentifier is set (e.g. Azure Functions run on Linux); keeps deployments small. -->
+    <DuckDbPublishedExtensionPlatforms Condition="'$(DuckDbPublishedExtensionPlatforms)' == ''">linux_amd64</DuckDbPublishedExtensionPlatforms>
+    <DuckDbBundledExtensionsFolderName Condition="'$(DuckDbBundledExtensionsFolderName)' == ''">duckdb_extensions</DuckDbBundledExtensionsFolderName>
+    <DuckDbExtensionsRepositoryUrl Condition="'$(DuckDbExtensionsRepositoryUrl)' == ''">https://extensions.duckdb.org</DuckDbExtensionsRepositoryUrl>
+    <DuckDbNetBindingsPackageId Condition="'$(DuckDbNetBindingsPackageId)' == ''">DuckDB.NET.Bindings.Full</DuckDbNetBindingsPackageId>
+  </PropertyGroup>
+
+  <Target Name="BundleDuckDbExtensions"
+    DependsOnTargets="ResolvePackageAssets"
+    BeforeTargets="GetCopyToOutputDirectoryItems;GetCopyToPublishDirectoryItems"
+    Condition="'$(DuckDbBundledExtensions)' != ''">
+
+    <!-- Find the resolved DuckDB.NET native bindings package version (works for direct & transitive references)... -->
+    <ItemGroup>
+      <_DuckDbNetPackageAsset Include="@(RuntimeCopyLocalItems);@(NativeCopyLocalItems);@(RuntimeTargetsCopyLocalItems)"
+                              Condition="'%(NuGetPackageId)' == '$(DuckDbNetBindingsPackageId)'" />
+    </ItemGroup>
+    <!-- Resolve the platforms from the RuntimeIdentifier (evaluated here because publish profiles set it after this file is imported)... -->
+    <PropertyGroup>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'linux-x64'">linux_amd64</_DuckDbRuntimePlatform>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'linux-arm64'">linux_arm64</_DuckDbRuntimePlatform>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">windows_amd64</_DuckDbRuntimePlatform>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">windows_arm64</_DuckDbRuntimePlatform>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'osx-x64'">osx_amd64</_DuckDbRuntimePlatform>
+      <_DuckDbRuntimePlatform Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">osx_arm64</_DuckDbRuntimePlatform>
+      <_DuckDbResolvedPlatforms>$(DuckDbBundledExtensionPlatforms)</_DuckDbResolvedPlatforms>
+      <_DuckDbResolvedPlatforms Condition="'$(_DuckDbResolvedPlatforms)' == '' And '$(_DuckDbRuntimePlatform)' != ''">$(_DuckDbRuntimePlatform)</_DuckDbResolvedPlatforms>
+      <_DuckDbResolvedPlatforms Condition="'$(_DuckDbResolvedPlatforms)' == ''">linux_amd64;windows_amd64</_DuckDbResolvedPlatforms>
+      <_DuckDbPublishedPlatforms>;$(DuckDbPublishedExtensionPlatforms);</_DuckDbPublishedPlatforms>
+      <_DuckDbPublishedPlatforms Condition="'$(_DuckDbRuntimePlatform)' != ''">;$(_DuckDbResolvedPlatforms);</_DuckDbPublishedPlatforms>
+    </PropertyGroup>
+    <PropertyGroup>
+      <_DuckDbNetPackageVersion>%(_DuckDbNetPackageAsset.NuGetPackageVersion)</_DuckDbNetPackageVersion>
+      <_DuckDbVersion Condition="'$(_DuckDbNetPackageVersion)' != ''">v$([System.Text.RegularExpressions.Regex]::Match('$(_DuckDbNetPackageVersion)', '^\d+\.\d+\.\d+').Value)</_DuckDbVersion>
+      <_DuckDbExtensionsCacheRoot Condition="'$(NuGetPackageRoot)' != ''">$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))duckdb.bundled-extensions-cache\</_DuckDbExtensionsCacheRoot>
+      <_DuckDbExtensionsCacheRoot Condition="'$(NuGetPackageRoot)' == ''">$(BaseIntermediateOutputPath)duckdb.bundled-extensions-cache\</_DuckDbExtensionsCacheRoot>
+    </PropertyGroup>
+
+    <Warning Condition="'$(_DuckDbVersion)' == ''"
+             Text="DuckDB extensions were not bundled because the [$(DuckDbNetBindingsPackageId)] package was not found in the resolved package assets; DuckDB will download extensions at runtime." />
+
+    <!-- Every (extension x platform) combination to bundle... -->
+    <ItemGroup Condition="'$(_DuckDbVersion)' != ''">
+      <_DuckDbExtensionName Include="$(DuckDbBundledExtensions)" />
+      <_DuckDbExtensionPlatform Include="$(_DuckDbResolvedPlatforms)" />
+      <_DuckDbBundledExtension Include="@(_DuckDbExtensionName)">
+        <Platform>%(_DuckDbExtensionPlatform.Identity)</Platform>
+      </_DuckDbBundledExtension>
+      <_DuckDbBundledExtension>
+        <RelativePath>$(_DuckDbVersion)\%(Platform)\%(Identity).duckdb_extension</RelativePath>
+        <CachedFile>$(_DuckDbExtensionsCacheRoot)$(_DuckDbVersion)\%(Platform)\%(Identity).duckdb_extension</CachedFile>
+        <CachedGzFile>$(_DuckDbExtensionsCacheRoot)$(_DuckDbVersion)\%(Platform)\%(Identity).duckdb_extension.gz</CachedGzFile>
+        <CachedFolder>$(_DuckDbExtensionsCacheRoot)$(_DuckDbVersion)\%(Platform)\</CachedFolder>
+        <DownloadUrl>$(DuckDbExtensionsRepositoryUrl)/$(_DuckDbVersion)/%(Platform)/%(Identity).duckdb_extension.gz</DownloadUrl>
+        <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+      </_DuckDbBundledExtension>
+      <_DuckDbBundledExtension Condition="$(_DuckDbPublishedPlatforms.Contains(';%(Platform);'))">
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </_DuckDbBundledExtension>
+      <_DuckDbExtensionToDownload Include="@(_DuckDbBundledExtension)" Condition="!Exists('%(CachedFile)')" />
+    </ItemGroup>
+
+    <!-- Download (only what is not already cached) & decompress... -->
+    <DownloadFile Condition="'@(_DuckDbExtensionToDownload)' != ''"
+      SourceUrl="%(_DuckDbExtensionToDownload.DownloadUrl)"
+      DestinationFolder="%(_DuckDbExtensionToDownload.CachedFolder)"
+      DestinationFileName="%(_DuckDbExtensionToDownload.Identity).duckdb_extension.gz"
+      Retries="3"
+      ContinueOnError="WarnAndContinue" />
+    
+    <DuckDbGunzipFile Condition="'@(_DuckDbExtensionToDownload)' != '' And Exists('%(_DuckDbExtensionToDownload.CachedGzFile)')"
+      SourceFile="%(_DuckDbExtensionToDownload.CachedGzFile)"
+      DestinationFile="%(_DuckDbExtensionToDownload.CachedFile)" />
+
+    <Warning Condition="!Exists('%(_DuckDbBundledExtension.CachedFile)') And '$(_DuckDbVersion)' != ''"
+      Text="The DuckDB [%(_DuckDbBundledExtension.Identity)] extension ($(_DuckDbVersion) %(_DuckDbBundledExtension.Platform)) could not be downloaded from [%(_DuckDbBundledExtension.DownloadUrl)] so it will not be bundled; DuckDB will download it at runtime." />
+
+    <!-- Copy into the build output AND the publish output (e.g. Azure Functions deployment package)... -->
+    <ItemGroup Condition="'$(_DuckDbVersion)' != ''">
+      <ContentWithTargetPath Include="%(_DuckDbBundledExtension.CachedFile)" Condition="Exists('%(_DuckDbBundledExtension.CachedFile)')">
+        <TargetPath>$(DuckDbBundledExtensionsFolderName)\%(_DuckDbBundledExtension.RelativePath)</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>%(_DuckDbBundledExtension.CopyToPublishDirectory)</CopyToPublishDirectory>
+      </ContentWithTargetPath>
+    </ItemGroup>
+
+    <Message Importance="normal" Condition="'$(_DuckDbVersion)' != ''"
+             Text="Bundling DuckDB $(_DuckDbVersion) extensions [$(DuckDbBundledExtensions)] for [$(_DuckDbResolvedPlatforms)] into [$(DuckDbBundledExtensionsFolderName)] (published platforms [$(_DuckDbPublishedPlatforms.Trim(';'))])." />
+  </Target>
+
+  <!-- Simple GZip decompression task (works in both Visual Studio/.NET Framework MSBuild and the dotnet CLI)... -->
+  <UsingTask TaskName="DuckDbGunzipFile" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var tempFile = DestinationFile + ".tmp";
+        using (var source = File.OpenRead(SourceFile))
+        using (var gzip = new GZipStream(source, CompressionMode.Decompress))
+        using (var destination = File.Create(tempFile))
+        {
+            gzip.CopyTo(destination);
+        }
+        if (File.Exists(DestinationFile)) File.Delete(DestinationFile);
+        File.Move(tempFile, DestinationFile);
+        File.Delete(SourceFile);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

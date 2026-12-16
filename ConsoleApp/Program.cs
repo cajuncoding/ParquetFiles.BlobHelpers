@@ -1,11 +1,8 @@
-﻿using ParquetFiles.BlobHelpers;
-using ParquetFiles.Models;
+#nullable enable
+using ParquetFiles.BlobHelpers;
 using System;
-using System.Collections.Generic;
-using System.Linq;
+using System.Diagnostics;
 using System.Threading.Tasks;
-using Parquet;
-
 
 namespace ConsoleApp
 {
@@ -14,32 +11,26 @@ namespace ConsoleApp
         static async Task Main(string[] args)
         {
             var config = new ParquetReaderConsoleAppConfig();
-            var options = new ParquetBlobReaderOptions() { LogDebug = Console.WriteLine };
+            var options = new ParquetBlobReaderOptions() { LogDebug = Console.WriteLine, LogWarning = Console.WriteLine };
 
-            //Reader is IDisposable!
-            using var parquetBlobReader = await new ParquetBlobReader(
+            //Reader is IAsyncDisposable!
+            await using var parquetBlobReader = await ParquetBlobReader.ConnectAsync(
                 config.AzureBlobStorageConnectionString,
                 config.BlobContainerName,
-                config.BlobFilePath, 
                 options
-            ).OpenAsync();
+            ).ConfigureAwait(false);
 
-            //Example of Reading a Parquet File into the specified Model (by Generic Type) and enumerating the results.
-            //We also implement a Linq Filter to illustrate working with IEnumerable and Linq.
-            //NOTE: We must project the filtered results into a List (since we are pre-filtering)
-            //          this guarantees that we do not enumerate the results twice (multiple-enumeration):
-            //          First for the Count() and then for the Foreach Loop...
-            var results = (await parquetBlobReader.ReadAllAsync<ItemModel>()).OrderBy(r => r.Id);
-
-            var x = 1;
-            Console.WriteLine($"[{results.Count()}] Valid Items found!");
-            foreach (var item in results)
+            //Example of Streaming a Parquet File into the specified Model (by Generic Type) one row at a time.
+            //NOTE: Results are streamed (never fully loaded in memory) so they can only be enumerated once, and there is no
+            //          Linq OrderBy() here; per-row filtering/transforms can be added with Where()/Select() from System.Interactive.Async.
+            var timer = Stopwatch.StartNew();
+            var count = 0;
+            await foreach (var item in parquetBlobReader.ReadAsync<ParquetItem>("some_folder/my_test_file.parquet.snappy").ConfigureAwait(false))
             {
-                //Console.WriteLine($"{x++}) {item.Id} -- {item.Category} [Budget={item.Budget}; InternalCost={item.InternalCost}]");
-                Console.WriteLine($"{x++}) {item}");
+                Console.WriteLine($"{++count}) {item}");
             }
 
-            Console.ReadKey();
+            Console.WriteLine($"[{count}] Valid Items found in [{timer.ToElapsedTimeDescriptiveFormat()}]!");
         }
 
         public class FCModel

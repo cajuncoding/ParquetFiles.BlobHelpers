@@ -1,8 +1,8 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net6</TargetFramework>
+    <TargetFramework>net8.0</TargetFramework>
     <StartupObject></StartupObject>
   </PropertyGroup>
 
@@ -14,6 +14,12 @@
   <ItemGroup>
     <ProjectReference Include="..\ParquetFiles.BlobHelpers\ParquetFiles.BlobHelpers.csproj" />
   </ItemGroup>
+
+  <!--
+    NOTE: A ProjectReference does not flow the package's build assets (as a NuGet PackageReference would), so we import the targets explicitly;
+    these bundle the DuckDB azure extension into the output (duckdb_extensions folder).
+  -->
+  <Import Project="..\ParquetFiles.BlobHelpers\build\ParquetFiles.BlobHelpers.targets" />
 
   <ItemGroup>
     <None Update="appsettings.json">

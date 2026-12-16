@@ -1,6 +1,7 @@
-﻿# ParquetFile.BlobHelpers
+﻿# ParquetFiles.BlobHelpers
 This is a simple library and example console application to illustrate how to read and load data into class models from 
-Parquet files saved to Azure Blob Storage using [Parquet .Net (parquet-dotnet)](https://github.com/elastacloud/parquet-dotnet#apache-parquet-for-net-platform).
+Parquet files saved to Azure Blob Storage by streaming them with [DuckDB](https://duckdb.org/) (via [DuckDB.NET](https://github.com/Giorgi/DuckDB.NET)) 
+and hydrating your models with the high performance compiled mappers of [RepoDb](https://github.com/mikependon/RepoDB).
 
 ## Overview
 This is useful for E-L-T (extract-load-transform) processes whereby you need to load the data into Memory, 
@@ -18,6 +19,19 @@ then I do love-me-some-coffee!*
 ## Nuget Package
 To use in your project, add the [ParquetFiles.BlobHelpers NuGet package](https://www.nuget.org/packages/ParquetFiles.BlobHelpers) to your project.
 
+### v3.0 Release Notes (BREAKING CHANGES):
+- DuckDB now replaces Parquet.NET as the underlying Parquet engine (v2.x remains available on NuGet if you still need the Parquet.NET based implementation).
+- True row-by-row async streaming with minimal memory -- the whole file is no longer downloaded (to a MemoryStream or FileStream) before reading begins.
+- Models are hydrated by RepoDb's high performance compiled mappers.
+- New API: `ParquetBlobReader.ConnectAsync(...)` and `ReadAsync<T>()` which returns an `IAsyncEnumerable<T>` (replaces the constructor, `OpenAsync()` and `ReadAllAsync<T>()`).
+  - The reader is now `IAsyncDisposable` and `ParquetBlobReaderOptions` was reworked (see below).
+- The attributes are now `ParquetFiles.BlobHelpers.ParquetColumn` and `ParquetIgnore` (no longer from the `Parquet` namespace).
+  - Decimal defaults of Precision 38 / Scale 18 are preserved.
+- The DuckDB `azure` extension is bundled automatically at build time, matched to the DuckDB.NET version, so there is no runtime download or cold start.
+- - This is extremely valuable for Azure Function deployements.
+- Now targets `net8.0` and `net10.0`.
+- The Parquet.Net and Azure.Storage.Blobs dependencies were removed (the only dependency is now RepoDb.DuckDb).
+
 ### v2.0 Release Notes:
 - Updated to use the latest Parquet.NET v4.2.2
 - Breaking changes in the underlying Parquet.NET necessitated breaking changes here in our API:
@@ -28,29 +42,27 @@ To use in your project, add the [ParquetFiles.BlobHelpers NuGet package](https:/
 - Initial stable functioning release.
 
 ## Details
-As noted in the Parquet-DotNet documentation, processing data from a parquet file requires alot of seeking and therefore
-requires that the file be provided in a readable and seekable Stream! This precludes the ability to read data
-while streaming down from Blob in real-time -- the entire file must be locally available.
+Processing data from a parquet file requires alot of seeking and traditionally therefore requires that the entire file be
+provided in a readable and seekable Stream, which precluded reading data while streaming down from Blob in real-time
+(the entire file had to be locally available, in memory or in a temp file).
 
-This library provides ability to use either MemoryStream or FileStream depending on the size of the parquet file
-by setting a threshold limit the denotes the maximum size of which a MemoryStream should be used.  This allows
-for high perfomrance of MemoryStreams whenever possible, but enabling FileStream anytime the environment has
-more constrained memory (e.g. Azure Functions with only 1GB RAM).
+DuckDB removes that limitation. It reads the Parquet file directly from Blob Storage (via its `azure` extension) using ranged requests,
+and reads only the columns that your model needs. This library then:
+1. Builds (and caches per model type) a `SELECT` that reads only the model's columns, `CAST` to the model's property types (in DuckDB's vectorized engine)
+   and aliased to the property names that RepoDb expects.
+2. Runs it with DuckDB.NET's streaming mode so that results are never materialized in memory first.
+3. Hydrates your models one row at a time with RepoDb's compiled mappers, exposed as an `IAsyncEnumerable<TModel>`.
 
-When necessary, per configuration, the FileStream work is fully encapsulated but overridable if needed via virtual method. 
-A local temp file is created and used for managing the stream of data. Then the stream, as well as the temp file, is 
-automatically cleaned up as soon as the `ParquetBlobReader` is properly disposed -- which it must be via IDisposable.
+The result is a very (very) small memory footprint (e.g. Azure Functions often only have 1GB RAM) regardless of the size of the parquet file.
+The DuckDB memory limit (default `256MB`) and number of threads (default `2`) are configurable via the options.
 
-*Note: We leverage the [**Fast Automatic Serialization functionality**](https://github.com/elastacloud/parquet-dotnet/blob/master/doc/serialisation.md) 
- built in functionality of Parquet-DotNet to Deserialise the data from the Parquet file into class Models -- 
-`ParquetConvert.DeserializeAsync<TModel>(...)`.  This is convenient and initial testing shows solid performance (as expected).
-However it seems to have alot of dependencies on models with Nullable properties, and can actual load data 
-incorrectly when they aren't nullable.  So pending further testinga and real world usage we may have to 
-implement our own processing of the data....*
+*Notes:*
+- *A DuckDB connection runs one query at a time, so enumerate one `ReadAsync()` at a time per reader instance (create more readers if you need to read files in parallel).*
+- *The Azure connection string is stored in a TEMPORARY (in-memory only) DuckDB Secret that is scoped to the reader and never persisted to disk.*
+- *The library registers RepoDb's DuckDB provider for you (once, thread-safe) the first time you connect, and it does so without calling `GlobalConfiguration.Setup()` so your own RepoDb settings (e.g. `UseSqlServer()`) are left untouched.*
 
 ### Dependencies
-1. [Parquet-DotNet](https://github.com/elastacloud/parquet-dotnet#apache-parquet-for-net-platform) -- The goto Parquet File reader for C# & .Net.
-2. Azure.Storage.Blobs
+1. [RepoDb.DuckDb](https://www.nuget.org/packages/RepoDb.DuckDb) -- brings in RepoDb and DuckDB.NET (the DuckDB native engine).
 
 ## Use Case Example (E-L-T)
 We use this for loading data into Azure Sql via Azure Functions that handle our data-load processes. Unfortunately,
@@ -62,8 +74,7 @@ But, when Parquet is used as a data transport mechanism for API's, Micro-service
 as Azure SQL is far appropriate to use as the persistence DB than DW.
 
 And, there isn't alot of information out there about how to easily load a file from Blob storage and read it
-with [Parquet.Net (parquet-dotnet)](https://github.com/elastacloud/parquet-dotnet#apache-parquet-for-net-platform);
- which is the go-to parquet file reader for C# and .Net. 
+efficiently with C# and .Net; which is what this library is for.
 
 ### Loading into Azure Sql (or other system)
 By using a Model based approach to reading the data, this makes it exceptionally easy to then pipe that data 
@@ -79,29 +90,131 @@ and then load and instantly switch out data into Live loading tables with these 
    - Implement background (fully asynchronous) data loading for Materialization of data and ensrue that only one process ever runs at a time with Serverless resources such as Azure Functions! 
 
 ## Example Usage
+
+### 1. Define your Model
+Properties are read from the Parquet column with the same name unless mapped with `[ParquetColumn]`; use `[ParquetIgnore]` for properties
+that are not in the file (e.g. values you compute in code). Column values are `CAST` to your property types (nullable types are supported).
 ```csharp
-    //Initialize Options (here we wire up a simple log handler to redirect to the Console)...
-    var options = new ParquetBlobReaderOptions()
-    {
-        //Easily/Optionally direct logging wherever you want with a handler Action<string>...
-        LogDebug = (message) => Console.WriteLine(message)
-    };
+using System;
+using ParquetFiles.BlobHelpers;
 
-    //Create an instance of ParquetBlobReader() which MUST be Disposed of properly...
-    using (var parquetReader = new ParquetBlobReader(blobStorageConnectionString, blobContainer, blobFilePath, options))
-    { 
-        //Open & initialize the Blob Stream (this will download the blob data)...
-        await parquetReader.OpenAsync();
+public class ItemModel
+{
+    [ParquetColumn("ID")]
+    public int? Id { get; set; }
 
-        //Read All Results and filter, sort, etc.
-        var results = (await parquetReader.ReadAllAsync<ItemModel>()).OrderBy(r => r.Id);
-        
-        //Example of Reading a Parquet File into the specified Model (by Generic Type) 
-        // and enumerating the results provided by the IEnumerable result...
-        var x = 1;
-        foreach (var item in results)
-        {
-            Console.WriteLine($"{x++}) {item.Id} -- {item.Name}");
-        }
-    }
+    [ParquetColumn("Name")]
+    public string Name { get; set; }
+
+    //Read from the Parquet column named 'Budget' (the same as the property name)...
+    public decimal? Budget { get; set; }
+
+    [ParquetColumn("created_at")]
+    public DateTime? CreatedAt { get; set; }
+
+    //Not in the Parquet file...
+    [ParquetIgnore]
+    public bool IsLoaded { get; set; }
+}
 ```
+
+### 2. Stream the data (basic)
+```csharp
+using System;
+using ParquetFiles.BlobHelpers;
+
+//The reader MUST be disposed of properly (IAsyncDisposable)...
+await using var parquetReader = await ParquetBlobReader.ConnectAsync(blobStorageConnectionString, blobContainerName);
+
+//Rows are streamed one at a time; the whole file is never loaded into memory...
+var x = 1;
+await foreach (var item in parquetReader.ReadAsync<ItemModel>("my/folder/items.parquet.snappy"))
+{
+    Console.WriteLine($"{x++}) {item.Id} -- {item.Name}");
+}
+```
+
+### 3. Streaming E-L-T into Sql Server in batches
+This streams from Parquet, transforms/filters each row as it goes, and bulk inserts in batches so memory use stays flat no matter how large the file is.
+This example uses `Select()`/`Where()`/`Buffer()` from [System.Interactive.Async](https://www.nuget.org/packages/System.Interactive.Async) 
+and RepoDb's SQL Server bulk operations ([RepoDb.SqlServer.BulkOperations](https://www.nuget.org/packages/RepoDb.SqlServer.BulkOperations)).
+```csharp
+using System;
+using System.Linq;
+using Microsoft.Data.SqlClient;
+using ParquetFiles.BlobHelpers;
+using RepoDb;
+
+const int batchSize = 5000;
+
+await using var parquetReader = await ParquetBlobReader.ConnectAsync(blobStorageConnectionString, blobContainerName);
+await using var sqlConnection = new SqlConnection(sqlConnectionString);
+await sqlConnection.OpenAsync();
+
+var itemsAsyncEnumerable = parquetReader.ReadAsync<ItemModel>("my/folder/items.parquet.snappy")
+    .Where(item => item.Id.HasValue) //Filter (per row)...
+    .Select(item => //Transform (per row)...
+    {
+        item.Name = item.Name?.Trim();
+        item.IsLoaded = true;
+        return item;
+    });
+
+//Buffer() yields batches of rows (it never reads the whole file) that we bulk insert as we go...
+await foreach (var batch in itemsAsyncEnumerable.Buffer(batchSize))
+{
+    await sqlConnection.BulkInsertAsync("dbo.Items", batch);
+}
+```
+
+### 4. Options & Logging
+Logging is optional and is simply wired up with `Action<string>` handlers so you can direct it wherever you want (Console, ILogger, etc.).
+```csharp
+using System;
+using ParquetFiles.BlobHelpers;
+
+var options = new ParquetBlobReaderOptions()
+{
+    LogDebug = message => Console.WriteLine(message),
+    LogWarning = message => Console.WriteLine($"WARNING: {message}"),
+    MemoryLimit = "512MB", //DuckDB's own (native) memory limit; default is 256MB
+    Threads = 4, //DuckDB threads used to decode the Parquet data; default is 2
+    AllowExtensionDownloadFallback = true, //Default; see the bundled extension section below
+    AzureTransportOptionType = "curl" //Optional: for some Linux hosts that can't locate the CA certificates with the default transport
+};
+
+await using var parquetReader = await ParquetBlobReader.ConnectAsync(blobStorageConnectionString, blobContainerName, options);
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `MemoryLimit` | `"256MB"` | DuckDB's memory limit (native memory, outside the .NET GC). |
+| `Threads` | `2` | DuckDB worker threads used to decode Parquet data. |
+| `BundledExtensionsDirectory` | `AppContext.BaseDirectory/duckdb_extensions` | Folder containing the bundled DuckDB extensions. |
+| `AllowExtensionDownloadFallback` | `true` | Allow DuckDB to download the `azure` extension at runtime if the bundled one can't be loaded. |
+| `AzureTransportOptionType` | `null` | Optional override of DuckDB's `azure_transport_option_type` (e.g. `"curl"`). |
+| `LogDebug` / `LogWarning` | `null` | Optional `Action<string>` log handlers. |
+
+### 5. Bundled DuckDB extension (no cold start)
+DuckDB needs its `azure` extension to read from Blob Storage, and by default it downloads it on first use (from extensions.duckdb.org) which adds a 
+cold start penalty and a runtime dependency on the internet. To avoid this, this package ships MSBuild targets that bundle the extension automatically:
+- **Zero maintenance:** the DuckDB version is derived at build time from the resolved `DuckDB.NET.Bindings.Full` package version (e.g. `1.5.6.1` => DuckDB `v1.5.6`), 
+so updating the NuGet packages always bundles the matching extension.
+- The extension is downloaded (and decompressed) once per machine and cached under your NuGet package root (`duckdb.bundled-extensions-cache`), then copied into the build/publish
+output in DuckDB's layout (e.g. `duckdb_extensions/v1.5.6/linux_amd64/azure.duckdb_extension`).
+- The targets are in both the `build` and `buildTransitive` folders of the package, so they also apply to projects that reference a class library that uses this package 
+(e.g. an Azure Functions project). *Note: a plain `ProjectReference` to this library's project (instead of the NuGet package) does not flow these, so import `build/ParquetFiles.BlobHelpers.targets` explicitly (as the sample ConsoleApp does).*
+- **RID aware:** if a `RuntimeIdentifier` is set (e.g. `linux-x64`) then only that platform is bundled; otherwise `linux_amd64` and `windows_amd64` are bundled to the build output 
+for local development, but only `linux_amd64` is copied to the publish output (e.g. Azure Functions on Linux) to keep deployments small.
+- If the extension could not be bundled or loaded, then at runtime DuckDB downloads it (unless `AllowExtensionDownloadFallback = false`) and a warning is logged via `LogWarning`.
+
+The behavior may be overridden with these MSBuild properties (e.g. in your `.csproj`):
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `DuckDbBundledExtensions` | `azure` | Semicolon delimited list of DuckDB extensions to bundle (set blank to disable bundling). |
+| `DuckDbBundledExtensionPlatforms` | *(blank)* | Platforms to bundle (e.g. `linux_amd64;windows_amd64`); when blank it is resolved from the `RuntimeIdentifier` or else `linux_amd64;windows_amd64`. |
+| `DuckDbPublishedExtensionPlatforms` | `linux_amd64` | Platforms copied to the publish output when no `RuntimeIdentifier` is set. |
+| `DuckDbBundledExtensionsFolderName` | `duckdb_extensions` | Output folder name (must match `ParquetBlobReaderOptions.BundledExtensionsDirectory`). |
+| `DuckDbExtensionsRepositoryUrl` | `https://extensions.duckdb.org` | Where the extensions are downloaded from at build time. |
+| `DuckDbNetBindingsPackageId` | `DuckDB.NET.Bindings.Full` | The package used to determine the DuckDB version. |
