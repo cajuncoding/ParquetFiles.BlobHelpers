@@ -11,8 +11,12 @@
 		<RepositoryUrl>https://github.com/cajuncoding/ParquetFiles.BlobHelpers</RepositoryUrl>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		<PackageTags>parquet file apache duckdb repodb streaming async csharp c# azure blob storage azure functions azurefunction sqlazure</PackageTags>
-		<Version>3.0.0</Version>
+		<Version>3.0.1</Version>
 		<PackageReleaseNotes>
+			v3.0.1:
+			- Fixed reading from Blob Storage on Linux hosts (e.g. Azure Functions) failing with 'Problem with the SSL CA cert (path? access rights?)'; the DuckDB curl Azure transport is now the default on Linux, which locates the system CA certificates (Windows keeps the default WinHTTP transport).
+			- Added ParquetBlobReaderOptions.DefaultAzureTransportOptionType; AzureTransportOptionType can still be overridden (or set to null to keep DuckDB's own default).
+
 			v3.0.0 (BREAKING CHANGES):
 			- DuckDB now replaces Parquet.NET as the underlying Parquet engine; v2.x remains available on NuGet if you still need the Parquet.NET based implementation.
 			- True row-by-row async streaming with minimal memory, instead of downloading the whole file (to a MemoryStream/FileStream) before reading.

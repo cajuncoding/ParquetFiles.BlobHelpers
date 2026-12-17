@@ -12,6 +12,13 @@ namespace ParquetFiles.BlobHelpers
         /// <summary>The folder name (relative to the app's base directory) where the build bundles the DuckDB extensions.</summary>
         public const string DefaultBundledExtensionsFolderName = "duckdb_extensions";
 
+        /// <summary>
+        /// The default for DuckDB's [azure_transport_option_type] setting: "curl" on Linux, because DuckDB's default Azure transport can't
+        /// locate the system CA certificates on many Linux hosts (e.g. Azure Functions), failing with 'Problem with the SSL CA cert'; the curl
+        /// transport finds them in the standard locations. On Windows DuckDB's default (WinHTTP) transport is used, as curl can't verify certificates there.
+        /// </summary>
+        public static readonly string DefaultAzureTransportOptionType = OperatingSystem.IsLinux() ? "curl" : null;
+
         /// <summary>DuckDB's own memory limit (native memory, outside the .NET GC).</summary>
         public string MemoryLimit { get; set; } = "256MB";
 
@@ -28,10 +35,10 @@ namespace ParquetFiles.BlobHelpers
         public bool AllowExtensionDownloadFallback { get; set; } = true;
 
         /// <summary>
-        /// Optional override of DuckDB's [azure_transport_option_type] setting (e.g. "curl"),
-        /// which some Linux hosts need when the default transport can't locate the CA certificates.
+        /// DuckDB's [azure_transport_option_type] setting ("default" or "curl"); defaults to <see cref="DefaultAzureTransportOptionType"/>.
+        /// Set to null to leave DuckDB's own default unchanged.
         /// </summary>
-        public string AzureTransportOptionType { get; set; }
+        public string AzureTransportOptionType { get; set; } = DefaultAzureTransportOptionType;
 
         /// <summary>Optional handler for debug messages (e.g. Console.WriteLine).</summary>
         public Action<string> LogDebug { get; set; }

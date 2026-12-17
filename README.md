@@ -19,6 +19,10 @@ then I do love-me-some-coffee!*
 ## Nuget Package
 To use in your project, add the [ParquetFiles.BlobHelpers NuGet package](https://www.nuget.org/packages/ParquetFiles.BlobHelpers) to your project.
 
+### v3.0.1 Release Notes:
+- Fixed reading from Blob Storage on Linux hosts (e.g. Azure Functions) failing with `Problem with the SSL CA cert (path? access rights?)`; DuckDB's `curl` Azure transport is now the default on Linux, which locates the system CA certificates (Windows keeps the default WinHTTP transport).
+- Added `ParquetBlobReaderOptions.DefaultAzureTransportOptionType`; `AzureTransportOptionType` can still be overridden (or set to `null` to keep DuckDB's own default).
+
 ### v3.0 Release Notes (BREAKING CHANGES):
 - DuckDB now replaces Parquet.NET as the underlying Parquet engine (v2.x remains available on NuGet if you still need the Parquet.NET based implementation).
 - True row-by-row async streaming with minimal memory -- the whole file is no longer downloaded (to a MemoryStream or FileStream) before reading begins.
@@ -180,7 +184,7 @@ var options = new ParquetBlobReaderOptions()
     MemoryLimit = "512MB", //DuckDB's own (native) memory limit; default is 256MB
     Threads = 4, //DuckDB threads used to decode the Parquet data; default is 2
     AllowExtensionDownloadFallback = true, //Default; see the bundled extension section below
-    AzureTransportOptionType = "curl" //Optional: for some Linux hosts that can't locate the CA certificates with the default transport
+    AzureTransportOptionType = "curl" //Optional: defaults to "curl" on Linux (to locate the system CA certificates) and DuckDB's default (WinHTTP) on Windows
 };
 
 await using var parquetReader = await ParquetBlobReader.ConnectAsync(blobStorageConnectionString, blobContainerName, options);
@@ -192,7 +196,7 @@ await using var parquetReader = await ParquetBlobReader.ConnectAsync(blobStorage
 | `Threads` | `2` | DuckDB worker threads used to decode Parquet data. |
 | `BundledExtensionsDirectory` | `AppContext.BaseDirectory/duckdb_extensions` | Folder containing the bundled DuckDB extensions. |
 | `AllowExtensionDownloadFallback` | `true` | Allow DuckDB to download the `azure` extension at runtime if the bundled one can't be loaded. |
-| `AzureTransportOptionType` | `null` | Optional override of DuckDB's `azure_transport_option_type` (e.g. `"curl"`). |
+| `AzureTransportOptionType` | `"curl"` on Linux, `null` elsewhere | DuckDB's `azure_transport_option_type`; `curl` on Linux avoids `Problem with the SSL CA cert` errors (e.g. on Azure Functions). Set to `null` to keep DuckDB's own default. |
 | `LogDebug` / `LogWarning` | `null` | Optional `Action<string>` log handlers. |
 
 ### 5. Bundled DuckDB extension (no cold start)
